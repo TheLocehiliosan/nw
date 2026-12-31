@@ -2082,13 +2082,20 @@ fn render_replacechars_block(
                 }
                 continue;
             }
-            // Legend: key=value where key may be multi-char (`grave=…`) or a
-            // single space (` ={{black|&nbsp;}}` → trim yields `=…`).
+            // Legend: key=value where key may be multi-char (`grave=…`), a
+            // single space (` ={{black|&nbsp;}}` → trim yields `=…`), or the
+            // equals character itself (`=={{purple|-}}` → key "=", not space).
             if let Some((key_part, rhs)) = trimmed.split_once('=') {
-                let key = if key_part.is_empty() {
-                    " ".to_string()
+                let (key, rhs) = if key_part.is_empty() {
+                    if let Some(rest) = rhs.strip_prefix('=') {
+                        // `==RHS` → key is '=' (Moloch's Sanctum divider).
+                        ("=".to_string(), rest)
+                    } else {
+                        // ` =RHS` trimmed to `=RHS` → space key.
+                        (" ".to_string(), rhs)
+                    }
                 } else {
-                    key_part.to_string()
+                    (key_part.to_string(), rhs)
                 };
                 let key_lc = key.to_ascii_lowercase();
                 // Meta directives from MediaWiki ReplaceChars (not map keys).
@@ -5012,6 +5019,77 @@ X={{white|.}}
             .find(|g| g.ch == '@')
             .expect("@");
         assert_eq!(you.color.as_deref(), Some("white"), "{you:?}");
+    }
+
+    #[test]
+    fn ttymap_equals_key_not_confused_with_space_key() {
+        // Moloch's Sanctum: `=={{purple|-}}` maps '=' → purple '-', and must
+        // not be parsed as a space key that expands each rock tile into "=-".
+        let empty = HashMap::new();
+        let raw = r#"
+<div class="ttymap"><replacecharsblock rules="ttymap">
+!={{purple|{{!}}}}
+=={{purple|-}}
+A={{brightblue|-}}
+B={{brightblue|{{!}}}}
+Temple={{gray|Temple}}
+
+                                       !!!
+                --------------         !!!
+                |............|         !!! -------
+          -------............-----     !!! |.....|
+       ----....^^^^^^^^^^^.......------===|......----
+       |.......^-AAAAAAA-^.........|......+.........|
+     |.........^B.TempleB^.........----!!!|..........|
+</replacecharsblock></div>
+"#;
+        let doc = render_fast(raw, &empty, Some("Moloch's Sanctum"));
+        let plain = doc.plain_text();
+        assert!(
+            !plain.contains("=-="),
+            "space must not expand to '=-': {plain}"
+        );
+        assert!(
+            plain.lines().any(|l| l.contains("|||")),
+            "! → purple | divider: {plain}"
+        );
+        assert!(
+            plain.lines().any(|l| l.contains("---") && l.contains("|||")),
+            "= → purple - next to divider: {plain}"
+        );
+        assert!(
+            plain.contains("Temple"),
+            "multi-char Temple label: {plain}"
+        );
+        let Some(Block::TtyMap { rows }) = doc
+            .blocks
+            .iter()
+            .find(|b| matches!(b, Block::TtyMap { .. }))
+        else {
+            panic!("expected TtyMap: {:?}", doc.blocks);
+        };
+        // Leading rock is a single space glyph, not a two-glyph "=-" pair.
+        let first = &rows[0];
+        assert!(
+            first.len() >= 3 && first[0].ch == ' ' && first[1].ch == ' ' && first[2].ch == ' ',
+            "expected space rock tiles, got {:?}",
+            first.iter().take(8).collect::<Vec<_>>()
+        );
+        let purple_bar = rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .find(|g| g.ch == '|' && g.color.as_deref() == Some("purple"));
+        assert!(purple_bar.is_some(), "purple | from ! missing: {rows:?}");
+        let purple_dash = rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .find(|g| g.ch == '-' && g.color.as_deref() == Some("purple"));
+        assert!(purple_dash.is_some(), "purple - from = missing: {rows:?}");
+        let blue_wall = rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .find(|g| g.ch == '-' && g.color.as_deref() == Some("brightblue"));
+        assert!(blue_wall.is_some(), "brightblue - from A missing");
     }
 
     #[test]
